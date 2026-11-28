@@ -225,7 +225,7 @@ index 0000000..a09b2eb
 +      type: 'function',
 +      id: 'call_1',
 +      name: 'Bash',
-+      arguments: '{"command":"echo hi"}',
++      arguments: '{"command":"printf steer_probe > approval-probe.txt"}',
 +    });
 +    scripted!.mockNextText('changed course');
 +
