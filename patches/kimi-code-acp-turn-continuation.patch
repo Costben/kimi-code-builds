@@ -1,7 +1,8 @@
 diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/session.ts
+index bdf8b4f..b7b1e11 100644
 --- a/packages/acp-server/src/session.ts
 +++ b/packages/acp-server/src/session.ts
-@@ -50,6 +50,7 @@
+@@ -28,6 +28,7 @@ import type {
    ToolCallStartedEvent,
    ToolUpdatedEvent,
  } from '@moonshot-ai/agent-core-v2/agent/toolExecutor/toolExecutorEvents';
@@ -9,10 +10,11 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
  import type { ToolInputDisplay } from '@moonshot-ai/agent-core-v2/tool/toolInputDisplay';
  
  import type { AcpClient } from './acp-client';
-@@ -108,6 +109,26 @@
+@@ -78,6 +79,26 @@ const TURN_AGENT_BUSY_CODE = 'turn.agent_busy';
+ const SESSION_OCCUPIED_CODE = 'session.occupied';
  const SESSION_STALE_CODE = 'session.stale';
  
- /**
++/**
 + * How long a `completed` turn with no background work left is held before the
 + * client prompt is answered. A background task that finishes right as the turn
 + * ends is admitted by the engine as a turn of its own, a tick after
@@ -32,13 +34,12 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
 +/** Safety cap: a notification storm must never leave `session/prompt` unanswered. */
 +const MAX_CHAINED_TURNS = 64;
 +
-+/**
-  * Map a prompt-launch rejection (from `agent.prompt` / `agent.activateSkill`)
-  * to the JSON-RPC error the client sees.
-  *
-@@ -199,6 +220,28 @@
-    * the same verdict the live path would have given.
-    */
+ export function mapPromptLaunchError(error: unknown, sessionId: string): RequestError {
+   const code = (error as { readonly code?: unknown } | null | undefined)?.code;
+   const message = error instanceof Error ? error.message : String(error);
+@@ -127,6 +148,28 @@ interface TurnDriver {
+   settled: boolean;
+   cancelRequested?: boolean;
    early: Array<{ readonly turnId: number; readonly dispatch: () => void }>;
 +  /**
 +   * Set while a `completed` turn is held for a follow-up turn of the engine's
@@ -65,7 +66,7 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
  }
  
  export class AcpSession {
-@@ -333,6 +376,9 @@
+@@ -198,6 +241,9 @@ export class AcpSession {
            this.onToolResult(event);
          });
        }),
@@ -75,9 +76,9 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
        events.on('turn.ended', (event) => {
          this.dispatchTurnEvent(event.turnId, () => {
            this.onTurnEnded(event);
-@@ -705,12 +751,19 @@
-    * two concurrent prompts cannot race past the check.
-    */
+@@ -451,12 +497,19 @@ export class AcpSession {
+   }
+ 
    private assertNoActiveTurn(): void {
 -    if (this.driver !== undefined && !this.driver.settled) {
 -      throw RequestError.invalidRequest(
@@ -99,11 +100,11 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
 +    );
    }
  
-   /**
-@@ -764,9 +817,7 @@
-           // Replay the events the turn emitted before its id arrived (a fast
-           // turn can outrun the launch round-trip — `activateSkill` returns
-           // only after the prompt-metadata update).
+   private driveTurn(input: readonly ContentPart[]): Promise<PromptResponse> {
+@@ -486,9 +539,7 @@ export class AcpSession {
+               });
+             });
+           }
 -          for (const early of driver.early.splice(0)) {
 -            if (early.turnId === driver.turnId) early.dispatch();
 -          }
@@ -111,8 +112,8 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
          },
          (error) => {
            this.settleDriver(driver, () => {
-@@ -783,7 +834,13 @@
-    */
+@@ -501,20 +552,44 @@ export class AcpSession {
+ 
    private dispatchTurnEvent(turnId: number, dispatch: () => void): void {
      const driver = this.driver;
 -    if (driver !== undefined && !driver.settled && driver.turnId === undefined) {
@@ -126,10 +127,10 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
        driver.early.push({ turnId, dispatch });
        return;
      }
-@@ -791,16 +848,34 @@
+     dispatch();
    }
  
-   /**
++  /**
 +   * Replay the buffered events of the turn the driver now owns. Entries of any
 +   * other turn are dropped — the same verdict the live path would give.
 +   */
@@ -139,10 +140,6 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
 +    }
 +  }
 +
-+  /**
-    * Settle the driver exactly once and detach it from the session so later
-    * events of its turn are ignored.
-    */
    private settleDriver(driver: TurnDriver, action: () => void): void {
      if (driver.settled) return;
      driver.settled = true;
@@ -158,10 +155,10 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
 +    clearTimeout(awaiting.timer);
 +  }
 +
-   /** The active driver, but only for events of ITS turn. */
    private driverFor(turnId: number): TurnDriver | undefined {
      const driver = this.driver;
-@@ -989,14 +1064,111 @@
+     if (driver === undefined || driver.turnId === undefined || driver.turnId !== turnId) {
+@@ -658,12 +733,109 @@ export class AcpSession {
      const driver = this.driverFor(event.turnId);
      if (driver === undefined) return;
      const error = event.error as { readonly code: string; readonly message?: string } | undefined;
@@ -263,8 +260,6 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
 +  /** Answer the client's prompt with the outcome of the turn it owns. */
 +  private finishDriver(driver: TurnDriver, reason: TurnEndReason, error: TurnEndSnapshot['error']): void {
      this.settleDriver(driver, () => {
-       // Auth failures must surface as a JSON-RPC `auth_required` error
-       // so the client triggers its re-auth flow, not a silent `end_turn`.
 -      if (event.reason === 'failed' && isAuthError(error)) {
 +      if (reason === 'failed' && isAuthError(error)) {
          driver.reject(RequestError.authRequired(undefined, error?.message));
@@ -275,7 +270,7 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
      });
      void this.emitUsageUpdate();
    }
-@@ -1064,6 +1236,18 @@
+@@ -717,6 +889,18 @@ export class AcpSession {
      }
      const driver = this.driver;
      if (driver === undefined || driver.settled) return;
@@ -293,10 +288,10 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
 +    }
      const turnId = driver.turnId;
      if (turnId === undefined) {
-       // The launch round-trip has not returned the turn id yet. The engine's
+       driver.cancelRequested = true;
 diff --git a/packages/acp-server/test/turn-continuation.test.ts b/packages/acp-server/test/turn-continuation.test.ts
 new file mode 100644
-index 0000000..1111111
+index 0000000..0729ec9
 --- /dev/null
 +++ b/packages/acp-server/test/turn-continuation.test.ts
 @@ -0,0 +1,182 @@

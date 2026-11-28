@@ -1,8 +1,8 @@
 diff --git a/packages/acp-server/src/server.ts b/packages/acp-server/src/server.ts
-index 2c2e1ff..4426bce 100644
+index 4929b71..598492f 100644
 --- a/packages/acp-server/src/server.ts
 +++ b/packages/acp-server/src/server.ts
-@@ -29,6 +29,7 @@ import {
+@@ -9,6 +9,7 @@ import {
    type ClientCapabilities,
    type CloseSessionRequest,
    type CloseSessionResponse,
@@ -10,7 +10,7 @@ index 2c2e1ff..4426bce 100644
    type DeleteSessionRequest,
    type DeleteSessionResponse,
    type ForkSessionRequest,
-@@ -72,7 +73,7 @@ import { buildTerminalAuthMethod, TERMINAL_AUTH_METHOD } from './auth-methods';
+@@ -52,7 +53,7 @@ import { buildTerminalAuthMethod, TERMINAL_AUTH_METHOD } from './auth-methods';
  import { acpMcpServersToConfigRecord } from './convert';
  import { log } from './log';
  import { isAcpModeId } from './modes';
@@ -18,8 +18,8 @@ index 2c2e1ff..4426bce 100644
 +import { AcpSession, type SteerResponse } from './session';
  import { negotiateVersion } from './version';
  
- /**
-@@ -236,6 +237,9 @@ export class AcpServer {
+ const SESSION_NOT_FOUND_CODE = 40404;
+@@ -163,6 +164,9 @@ export class AcpServer {
            : TERMINAL_AUTH_METHOD,
        ],
        ...(this.agentInfo ? { agentInfo: this.agentInfo } : {}),
@@ -29,7 +29,7 @@ index 2c2e1ff..4426bce 100644
      };
    }
  
-@@ -435,6 +439,15 @@ export class AcpServer {
+@@ -309,6 +313,15 @@ export class AcpServer {
      }
    }
  
@@ -45,8 +45,8 @@ index 2c2e1ff..4426bce 100644
    async cancel(params: CancelNotification): Promise<void> {
      const acpSession = this.sessions.get(params.sessionId);
      if (!acpSession) {
-@@ -663,6 +676,27 @@ export class AcpServer {
- /** The custom ACP method name for per-session model selection. */
+@@ -483,6 +496,26 @@ export class AcpServer {
+ 
  const SET_SESSION_MODEL_METHOD = 'session/set_model';
  
 +/** The extension method that injects input into the running turn. */
@@ -69,11 +69,10 @@ index 2c2e1ff..4426bce 100644
 +  return { sessionId, prompt: prompt as ContentBlock[] };
 +}
 +
-+
- /** Parsed params of the custom `session/set_model` request. */
  export interface SetSessionModelParams {
    readonly sessionId: string;
-@@ -726,6 +760,9 @@ export function createAcpAgentApp(getServer: () => AcpServer | Promise<AcpServer
+   readonly modelId: string;
+@@ -527,6 +560,9 @@ export function createAcpAgentApp(getServer: () => AcpServer | Promise<AcpServer
      )
      .onRequest(SET_SESSION_MODEL_METHOD, parseSetSessionModelParams, async (ctx) =>
        (await getServer()).setSessionModel(ctx.params),
@@ -84,10 +83,10 @@ index 2c2e1ff..4426bce 100644
  }
  
 diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/session.ts
-index 95d59c9..a607ddb 100644
+index bdf8b4f..e4dbf2b 100644
 --- a/packages/acp-server/src/session.ts
 +++ b/packages/acp-server/src/session.ts
-@@ -166,6 +166,14 @@ interface ResolvedCommands {
+@@ -120,6 +120,14 @@ interface ResolvedCommands {
    readonly skillCommandMap: ReadonlyMap<string, string>;
  }
  
@@ -102,7 +101,7 @@ index 95d59c9..a607ddb 100644
  interface TurnDriver {
    resolve(response: PromptResponse): void;
    reject(error: unknown): void;
-@@ -539,6 +547,43 @@ export class AcpSession {
+@@ -370,6 +378,43 @@ export class AcpSession {
      return this.driveTurn(content);
    }
  
@@ -143,9 +142,9 @@ index 95d59c9..a607ddb 100644
 +    return { outcome: 'injected' };
 +  }
 +
-   /**
-    * Convert the ACP blocks to engine content parts and run the input-stage
-    * image compression (see `compressPromptImageParts`). Compression happens
+   private async preparePromptContent(
+     blocks: readonly ContentBlock[],
+   ): Promise<readonly ContentPart[] | undefined> {
 diff --git a/packages/acp-server/test/steering.test.ts b/packages/acp-server/test/steering.test.ts
 new file mode 100644
 index 0000000..a09b2eb
@@ -272,10 +271,10 @@ index 0000000..a09b2eb
 +  }, 30_000);
 +});
 diff --git a/packages/agent-core-v2/src/agent/loop/loopService.ts b/packages/agent-core-v2/src/agent/loop/loopService.ts
-index 64bd7da..0e1483d 100644
+index b5ac74f..7acfe82 100644
 --- a/packages/agent-core-v2/src/agent/loop/loopService.ts
 +++ b/packages/agent-core-v2/src/agent/loop/loopService.ts
-@@ -624,6 +624,13 @@ export class AgentLoopService extends Disposable implements IAgentLoopService {
+@@ -994,6 +994,13 @@ export class AgentLoopService extends Disposable implements IAgentLoopService {
      const queued = status.state === 'running' || status.paused || status.queue.length > 0;
      const { id } = steerable ? this.sendNow(input) : this.submit(input);
      const handle = this.promptHandle(id)!;
