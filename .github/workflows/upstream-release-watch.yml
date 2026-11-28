@@ -31,7 +31,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          tag="$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq '.tag_name')"
+          tag="$(gh api "repos/${UPSTREAM_REPO}/releases?per_page=50" \
+            --jq '[.[] | select(.draft == false and .prerelease == false and (.tag_name | test("^@moonshot-ai/kimi-code@[0-9]+\\.[0-9]+\\.[0-9]+$")))][0].tag_name // empty')"
+          if [ -z "$tag" ]; then
+            echo "::error::Could not find a stable @moonshot-ai/kimi-code release" >&2
+            exit 1
+          fi
           version="${tag##*@}"
           echo "Upstream latest: $tag"
 

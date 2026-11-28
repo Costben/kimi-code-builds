@@ -52,13 +52,14 @@ jobs:
           set -euo pipefail
           tag="$REQUESTED"
           if [ -z "$tag" ]; then
-            tag="$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq '.tag_name')"
+            tag="$(gh api "repos/${UPSTREAM_REPO}/releases?per_page=50" \
+              --jq '[.[] | select(.draft == false and .prerelease == false and (.tag_name | test("^@moonshot-ai/kimi-code@[0-9]+\\.[0-9]+\\.[0-9]+$")))][0].tag_name // empty')"
           fi
-          version="${tag##*@}"
-          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::$tag is not a stable release tag" >&2
+          if ! [[ "$tag" =~ ^@moonshot-ai/kimi-code@[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::$tag is not a stable @moonshot-ai/kimi-code release tag" >&2
             exit 1
           fi
+          version="${tag##*@}"
           echo "Upstream $tag -> v$version"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -130,6 +131,8 @@ jobs:
           cache: pnpm
 
       - name: Install dependencies
+        env:
+          KIMI_SKIP_DESKTOP_PTY_REBUILD: '1'
         run: pnpm install --frozen-lockfile
 
       - name: Generate built-in model catalog
@@ -138,6 +141,9 @@ jobs:
           CATALOG_FILE="$RUNNER_TEMP/kimi-code-built-in-catalog.json"
           node apps/kimi-code/scripts/update-catalog.mjs --out "$CATALOG_FILE"
           echo "KIMI_CODE_BUILT_IN_CATALOG_FILE=$CATALOG_FILE" >> "$GITHUB_ENV"
+
+      - name: Build Kimi web assets
+        run: node apps/kimi-code/scripts/sync-web-dist.mjs
 
       - name: Check web assets
         run: node apps/kimi-code/scripts/check-web-assets.mjs
