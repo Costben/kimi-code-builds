@@ -87,7 +87,25 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
    type SessionEventPayloads,
    type SessionHandle,
    type SkillSummary,
-@@ -139,6 +140,10 @@
+@@ -29,6 +30,7 @@
+   ToolCallStartedEvent,
+   ToolUpdatedEvent,
+ } from '@moonshot-ai/agent-core-v2/agent/toolExecutor/toolExecutorEvents';
++import type { TurnEndReason } from '@moonshot-ai/agent-core-v2/agent/loop/turnEvents';
+ import type { ToolInputDisplay } from '@moonshot-ai/agent-core-v2/tool/toolInputDisplay';
+ 
+ import type { AcpClient } from './acp-client';
+@@ -82,6 +84,9 @@
+ const TURN_AGENT_BUSY_CODE = 'turn.agent_busy';
+ const SESSION_OCCUPIED_CODE = 'session.occupied';
+ const SESSION_STALE_CODE = 'session.stale';
++const CONTINUATION_GRACE_MS = 250;
++const MAX_CONTINUATION_HOLD_MS = 10 * 60_000;
++const MAX_CHAINED_TURNS = 64;
+ 
+ const AGENT_STARTED_ORIGIN_KINDS: ReadonlySet<string> = new Set(['task', 'cron_job', 'cron_missed', 'system_trigger']);
+ 
+@@ -139,6 +144,10 @@
    | { readonly kind: 'turnEvent'; readonly turnId: number; readonly dispatch: () => void }
    | { readonly kind: 'interaction'; readonly dispatch: () => void };
  
@@ -98,7 +116,32 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
  interface TurnDriver {
    resolve(response: PromptResponse): void;
    reject(error: unknown): void;
-@@ -500,12 +505,30 @@
+@@ -146,6 +155,14 @@
+   settled: boolean;
+   cancelRequested?: boolean;
+   early: EarlyDispatch[];
++  awaiting?: TurnEndSnapshot & { readonly timer: ReturnType<typeof setTimeout> };
++  chained?: number;
++  notified?: Set<string>;
++}
++
++interface TurnEndSnapshot {
++  readonly reason: TurnEndReason;
++  readonly error: { readonly code: string; readonly message?: string } | undefined;
+ }
+ 
+ export class AcpSession {
+@@ -242,6 +259,9 @@
+         this.dispatchTurnEvent(event.turnId, () => {
+           this.onToolResult(event);
+         });
++      }),
++      events.on('turn.started', (event) => {
++        this.onTurnStarted(event);
+       }),
+       events.on('turn.ended', (event) => {
+         this.dispatchTurnEvent(event.turnId, () => {
+@@ -500,12 +520,22 @@
    }
  
    private assertNoActiveTurn(): void {
@@ -117,24 +160,148 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
 +    throw RequestError.invalidRequest({ code: TURN_AGENT_BUSY_CODE }, 'another turn is already in progress');
 +  }  async steer(blocks: readonly ContentBlock[]): Promise<SteerResponse> {
 +    const driver = this.driver;
-+    if (driver === undefined || driver.settled || driver.cancelRequested === true) {
-+      return { outcome: 'unconsumed' };
-+    }
++    if (driver === undefined || driver.settled || driver.cancelRequested === true) return { outcome: 'unconsumed' };
 +    const content = await this.preparePromptContent(blocks);
-+    if (content === undefined || driver.settled || this.driver !== driver) {
-+      return { outcome: 'unconsumed' };
-+    }
++    if (content === undefined || driver.settled || this.driver !== driver) return { outcome: 'unconsumed' };
 +    const result: SteerResult = await this.agent.steer({ input: content });
-+    if (result.steered === true && result.turn_id === driver.turnId) {
-+      return { outcome: 'injected' };
-+    }
-+    if (result.turn_id !== undefined && result.turn_id !== driver.turnId) {
-+      return { outcome: 'startedNewTurn' };
-+    }
++    if (result.steered === true && result.turn_id === driver.turnId) return { outcome: 'injected' };
++    if (result.turn_id !== undefined && result.turn_id !== driver.turnId) return { outcome: 'startedNewTurn' };
 +    return { outcome: 'unconsumed' };
    }
  
    private driveTurn(input: readonly ContentPart[]): Promise<PromptResponse> {
+@@ -535,9 +565,7 @@
+               });
+             });
+           }
+-          for (const early of driver.early.splice(0)) {
+-            if (early.kind === 'interaction' || early.turnId === driver.turnId) early.dispatch();
+-          }
++          this.flushEarly(driver);
+         },
+         (error) => {
+           this.settleDriver(driver, () => {
+@@ -549,36 +577,30 @@
+   }
+ 
+   private dispatchTurnEvent(turnId: number, dispatch: () => void): void {
+-    if (this.agentStartedTurnId === turnId) {
+-      dispatch();
+-      return;
+-    }
+     const driver = this.driver;
+-    if (driver === undefined || driver.settled) return;
+-    if (driver.turnId === undefined) {
+-      driver.early.push({ kind: 'turnEvent', turnId, dispatch });
+-      return;
+-    }
+-    if (driver.turnId === turnId) dispatch();
+-  }
+-
++    if (driver !== undefined && !driver.settled && (driver.turnId === undefined || driver.awaiting !== undefined)) {
++      driver.early.push({ kind: 'turnEvent', turnId, dispatch }); return;
++    }
++    dispatch();
++  }
++  private flushEarly(driver: TurnDriver): void {
++    for (const early of driver.early.splice(0)) if (early.kind === 'interaction' || early.turnId === driver.turnId) early.dispatch();
++  }
+   private dispatchInteraction(dispatch: () => void): void {
+     const driver = this.driver;
+-    if (driver === undefined || driver.settled || driver.turnId !== undefined) {
+-      dispatch();
+-      return;
+-    }
++    if (driver === undefined || driver.settled || driver.turnId !== undefined) { dispatch(); return; }
+     driver.early.push({ kind: 'interaction', dispatch });
+   }
+-
+   private settleDriver(driver: TurnDriver, action: () => void): void {
+     if (driver.settled) return;
+-    driver.settled = true;
++    driver.settled = true; this.clearAwaiting(driver);
+     if (this.driver === driver) this.driver = undefined;
+-    for (const early of driver.early.splice(0)) {
+-      if (early.kind === 'interaction') early.dispatch();
+-    }
++    for (const early of driver.early.splice(0)) if (early.kind === 'interaction') early.dispatch();
+     action();
++  }
++  private clearAwaiting(driver: TurnDriver): void {
++    const awaiting = driver.awaiting; if (awaiting === undefined) return;
++    driver.awaiting = undefined; clearTimeout(awaiting.timer);
+   }
+ 
+   private driverFor(turnId: number): TurnDriver | undefined {
+@@ -734,32 +756,34 @@
+ 
+   private onTurnEnded(event: AgentEventPayloads['turn.ended']): void {
+     this.terminalsAwaitingCall.length = 0;
+-    if (event.turnId === this.agentStartedTurnId) {
+-      this.agentStartedTurnId = undefined;
+-      void this.emitUsageUpdate();
+-      return;
+-    }
+-    const driver = this.driverFor(event.turnId);
+-    if (driver === undefined) return;
+-    const error = event.error as TurnEndError | undefined;
+-    const answer =
+-      event.reason === 'failed' && driver.cancelRequested === true
+-        ? { stopReason: 'cancelled' as const }
+-        : answerForTurnEnd(event.reason, error);
+-    if ('error' in answer) {
+-      log.warn('acp: turn failed', {
+-        sessionId: this.sessionId,
+-        code: error?.code,
+-        error: error?.message,
+-      });
+-    }
+-    this.settleDriver(driver, () => {
+-      if ('error' in answer) {
+-        driver.reject(answer.error);
+-        return;
+-      }
+-      driver.resolve({ stopReason: answer.stopReason });
+-    });
++    if (event.turnId === this.agentStartedTurnId) { this.agentStartedTurnId = undefined; void this.emitUsageUpdate(); return; }
++    const driver = this.driverFor(event.turnId); if (driver === undefined) return;
++    const error = event.error as { readonly code: string; readonly message?: string } | undefined;
++    if (event.reason !== 'completed' || (driver.chained ?? 0) >= MAX_CHAINED_TURNS) { this.finishDriver(driver, event.reason, error); return; }
++    this.clearAwaiting(driver);
++    const snapshot: TurnEndSnapshot = { reason: event.reason, error };
++    const awaiting = { ...snapshot, timer: this.armHold(driver, snapshot, MAX_CONTINUATION_HOLD_MS) };
++    driver.awaiting = awaiting; void this.releaseHoldWithoutLiveTask(driver, awaiting);
++  }
++  private armHold(driver: TurnDriver, snapshot: TurnEndSnapshot, delayMs: number): ReturnType<typeof setTimeout> {
++    const timer = setTimeout(() => { if (driver.awaiting?.timer !== timer) return; driver.awaiting = undefined; this.finishDriver(driver, snapshot.reason, snapshot.error); }, delayMs);
++    (timer as { unref?: () => void }).unref?.(); return timer;
++  }
++  private async releaseHoldWithoutLiveTask(driver: TurnDriver, awaiting: TurnEndSnapshot & { readonly timer: ReturnType<typeof setTimeout> }): Promise<void> {
++    let live = false;
++    try { const tasks = await this.agent.getTasks({ activeOnly: true }); live = tasks.some((task) => task.detached !== false && task.terminalNotificationSuppressed !== true && driver.notified?.has(task.taskId) !== true); }
++    catch (error) { log.warn('acp: background task probe failed', { sessionId: this.sessionId, error: error instanceof Error ? error.message : String(error) }); }
++    if (live || driver.awaiting !== awaiting) return;
++    clearTimeout(awaiting.timer); driver.awaiting = { ...awaiting, timer: this.armHold(driver, awaiting, CONTINUATION_GRACE_MS) };
++  }
++  private onTurnStarted(event: AgentEventPayloads['turn.started']): void {
++    const driver = this.driver; if (driver === undefined || driver.settled || driver.awaiting === undefined || driver.turnId === event.turnId) return;
++    const origin = event.origin as { readonly kind?: string; readonly taskId?: string } | undefined; if (origin?.kind !== 'task') return;
++    driver.chained = (driver.chained ?? 0) + 1; if (origin.taskId !== undefined) (driver.notified ??= new Set()).add(origin.taskId);
++    this.clearAwaiting(driver); driver.turnId = event.turnId; this.flushEarly(driver);
++  }
++  private finishDriver(driver: TurnDriver, reason: TurnEndReason, error: TurnEndSnapshot['error']): void {
++    this.settleDriver(driver, () => { const answer = answerForTurnEnd(reason, error); if ('error' in answer) driver.reject(answer.error); else driver.resolve({ stopReason: answer.stopReason }); });
+     void this.emitUsageUpdate();
+   }
+ 
+@@ -812,6 +836,7 @@
+     }
+     const driver = this.driver;
+     if (driver === undefined || driver.settled) return;
++    if (driver.awaiting !== undefined) { this.finishDriver(driver, 'cancelled', undefined); void this.agent.cancel().catch(() => undefined); return; }
+     driver.cancelRequested = true;
+     const turnId = driver.turnId;
+     if (turnId === undefined) {
 diff --git a/packages/acp-server/test/steering.test.ts b/packages/acp-server/test/steering.test.ts
 new file mode 100644
 --- /dev/null
