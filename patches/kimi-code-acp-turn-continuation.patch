@@ -44,26 +44,9 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
        }),
        events.on('turn.ended', (event) => {
          this.dispatchTurnEvent(event.turnId, () => {
-@@ -505,30 +520,23 @@
-   }
- 
-   private assertNoActiveTurn(): void {
--    if (this.agentStartedTurnId !== undefined || (this.driver !== undefined && !this.driver.settled)) {
--      throw RequestError.invalidRequest(
--        { code: TURN_AGENT_BUSY_CODE },
--        'another turn is already in progress',
--      );
--    }
-+    const driver = this.driver;
-+    if (this.agentStartedTurnId === undefined && (driver === undefined || driver.settled)) return;
-+    if (driver?.awaiting !== undefined) {
-+      this.finishDriver(driver, driver.awaiting.reason, driver.awaiting.error);
-+      return;
-+    }
-+    throw RequestError.invalidRequest({ code: TURN_AGENT_BUSY_CODE }, 'another turn is already in progress');
-   }
- 
-   async steer(blocks: readonly ContentBlock[]): Promise<SteerResponse> {
+@@ -514,20 +529,12 @@
+     throw RequestError.invalidRequest({ code: TURN_AGENT_BUSY_CODE }, 'another turn is already in progress');
+   }  async steer(blocks: readonly ContentBlock[]): Promise<SteerResponse> {
      const driver = this.driver;
 -    if (driver === undefined || driver.settled || driver.cancelRequested === true) {
 -      return { outcome: 'unconsumed' };
@@ -86,7 +69,7 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
      return { outcome: 'unconsumed' };
    }
  
-@@ -559,9 +567,7 @@
+@@ -558,9 +565,7 @@
                });
              });
            }
@@ -97,7 +80,7 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
          },
          (error) => {
            this.settleDriver(driver, () => {
-@@ -573,36 +579,30 @@
+@@ -572,36 +577,30 @@
    }
  
    private dispatchTurnEvent(turnId: number, dispatch: () => void): void {
@@ -149,7 +132,7 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
    }
  
    private driverFor(turnId: number): TurnDriver | undefined {
-@@ -758,32 +758,34 @@
+@@ -757,32 +756,34 @@
  
    private onTurnEnded(event: AgentEventPayloads['turn.ended']): void {
      this.terminalsAwaitingCall.length = 0;
@@ -210,7 +193,7 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
      void this.emitUsageUpdate();
    }
  
-@@ -836,6 +838,7 @@
+@@ -835,6 +836,7 @@
      }
      const driver = this.driver;
      if (driver === undefined || driver.settled) return;
