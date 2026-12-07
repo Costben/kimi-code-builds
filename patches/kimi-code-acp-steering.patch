@@ -1,5 +1,5 @@
 diff --git a/packages/acp-server/src/server.ts b/packages/acp-server/src/server.ts
-index 4929b71..598492f 100644
+index a206577..54d730f 100644
 --- a/packages/acp-server/src/server.ts
 +++ b/packages/acp-server/src/server.ts
 @@ -9,6 +9,7 @@ import {
@@ -10,30 +10,27 @@ index 4929b71..598492f 100644
    type DeleteSessionRequest,
    type DeleteSessionResponse,
    type ForkSessionRequest,
-@@ -52,7 +53,7 @@ import { buildTerminalAuthMethod, TERMINAL_AUTH_METHOD } from './auth-methods';
+@@ -53,7 +54,7 @@ import { buildTerminalAuthMethod, TERMINAL_AUTH_METHOD } from './auth-methods';
  import { acpMcpServersToConfigRecord } from './convert';
  import { log } from './log';
- import { isAcpModeId } from './modes';
+ import { isAcpModeId, type AcpModeId } from './modes';
 -import { AcpSession } from './session';
 +import { AcpSession, type SteerResponse } from './session';
  import { negotiateVersion } from './version';
  
  const SESSION_NOT_FOUND_CODE = 40404;
-@@ -163,6 +164,9 @@ export class AcpServer {
+@@ -167,6 +168,7 @@ export class AcpServer {
            : TERMINAL_AUTH_METHOD,
        ],
        ...(this.agentInfo ? { agentInfo: this.agentInfo } : {}),
-+      // Same advertisement `claude-agent-acp` and `codex-acp` use for
-+      // `_session/steering`, so hosts detect it without per-vendor branching.
 +      _meta: { steering: { supported: true } },
      };
    }
  
-@@ -309,6 +313,15 @@ export class AcpServer {
+@@ -314,6 +316,14 @@ export class AcpServer {
      }
    }
  
-+  /** Handle `_session/steering` (see {@link AcpSession.steer}). */
 +  async steer(params: SteerRequest): Promise<SteerResponse> {
 +    const acpSession = this.sessions.get(params.sessionId);
 +    if (!acpSession) {
@@ -45,14 +42,12 @@ index 4929b71..598492f 100644
    async cancel(params: CancelNotification): Promise<void> {
      const acpSession = this.sessions.get(params.sessionId);
      if (!acpSession) {
-@@ -483,6 +496,26 @@ export class AcpServer {
+@@ -489,6 +499,24 @@ export class AcpServer {
  
  const SET_SESSION_MODEL_METHOD = 'session/set_model';
  
-+/** The extension method that injects input into the running turn. */
 +const SESSION_STEERING_METHOD = '_session/steering';
 +
-+/** Parsed params of `_session/steering`. */
 +export interface SteerRequest {
 +  readonly sessionId: string;
 +  readonly prompt: readonly ContentBlock[];
@@ -72,7 +67,7 @@ index 4929b71..598492f 100644
  export interface SetSessionModelParams {
    readonly sessionId: string;
    readonly modelId: string;
-@@ -527,6 +560,9 @@ export function createAcpAgentApp(getServer: () => AcpServer | Promise<AcpServer
+@@ -533,6 +561,9 @@ export function createAcpAgentApp(getServer: () => AcpServer | Promise<AcpServer
      )
      .onRequest(SET_SESSION_MODEL_METHOD, parseSetSessionModelParams, async (ctx) =>
        (await getServer()).setSessionModel(ctx.params),
@@ -83,17 +78,21 @@ index 4929b71..598492f 100644
  }
  
 diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/session.ts
-index bdf8b4f..e4dbf2b 100644
+index 302d716..7a1b4e2 100644
 --- a/packages/acp-server/src/session.ts
 +++ b/packages/acp-server/src/session.ts
-@@ -120,6 +120,14 @@ interface ResolvedCommands {
-   readonly skillCommandMap: ReadonlyMap<string, string>;
- }
+@@ -19,6 +19,7 @@ import {
+   type IDisposable,
+   type Klient,
+   type PromptLaunchResult,
++  type SteerResult,
+   type SessionEventPayloads,
+   type SessionHandle,
+   type SkillSummary,
+@@ -139,6 +140,10 @@ type EarlyDispatch =
+   | { readonly kind: 'turnEvent'; readonly turnId: number; readonly dispatch: () => void }
+   | { readonly kind: 'interaction'; readonly dispatch: () => void };
  
-+/**
-+ * Result of `_session/steering`, the wire shape `claude-agent-acp` and
-+ * `codex-acp` use, plus `unconsumed` for "no live turn, send it as a prompt".
-+ */
 +export interface SteerResponse {
 +  readonly outcome: 'injected' | 'startedNewTurn' | 'unconsumed';
 +}
@@ -101,23 +100,10 @@ index bdf8b4f..e4dbf2b 100644
  interface TurnDriver {
    resolve(response: PromptResponse): void;
    reject(error: unknown): void;
-@@ -370,6 +378,43 @@ export class AcpSession {
-     return this.driveTurn(content);
+@@ -508,6 +513,25 @@ export class AcpSession {
+     }
    }
  
-+  /**
-+   * Handle `_session/steering`: inject the blocks into the turn the client's
-+   * own `session/prompt` is driving, the same engine path as the TUI's Ctrl-S.
-+   * Steering is an operation on an in-flight turn, not another way to start
-+   * one, so with no live driver the content is left `unconsumed` and the
-+   * client submits it as a normal `session/prompt`, keeping ownership of the
-+   * new turn. Slash text is not interpreted here: a steer is plain input.
-+   *
-+   * The driver check and the engine admission are not atomic. If the turn
-+   * ends in between, the engine launches the input as a turn of its own; the
-+   * returned turn id then differs from the driver's and the outcome is
-+   * `startedNewTurn`, so the client knows no prompt request owns that turn.
-+   */
 +  async steer(blocks: readonly ContentBlock[]): Promise<SteerResponse> {
 +    const driver = this.driver;
 +    if (driver === undefined || driver.settled || driver.cancelRequested === true) {
@@ -127,27 +113,21 @@ index bdf8b4f..e4dbf2b 100644
 +    if (content === undefined || driver.settled || this.driver !== driver) {
 +      return { outcome: 'unconsumed' };
 +    }
-+    const launched = await this.agent.steer({ input: content });
-+    // A steer into the running turn comes back without `turn_id`; only a turn the
-+    // engine had to launch itself carries one, and only a different id means the
-+    // driver's turn had already ended when the content arrived.
-+    if (
-+      launched !== undefined &&
-+      launched.turn_id !== undefined &&
-+      driver.turnId !== undefined &&
-+      launched.turn_id !== driver.turnId
-+    ) {
++    const result: SteerResult = await this.agent.steer({ input: content });
++    if (result.steered === true && result.turn_id === driver.turnId) {
++      return { outcome: 'injected' };
++    }
++    if (result.turn_id !== undefined && result.turn_id !== driver.turnId) {
 +      return { outcome: 'startedNewTurn' };
 +    }
-+    return { outcome: 'injected' };
++    return { outcome: 'unconsumed' };
 +  }
 +
-   private async preparePromptContent(
-     blocks: readonly ContentBlock[],
-   ): Promise<readonly ContentPart[] | undefined> {
+   private driveTurn(input: readonly ContentPart[]): Promise<PromptResponse> {
+     this.assertNoActiveTurn();
+     return this.driveLaunch(this.agent.prompt({ input, rejectIfBusy: true }));
 diff --git a/packages/acp-server/test/steering.test.ts b/packages/acp-server/test/steering.test.ts
 new file mode 100644
-index 0000000..a09b2eb
 --- /dev/null
 +++ b/packages/acp-server/test/steering.test.ts
 @@ -0,0 +1,119 @@
@@ -270,21 +250,3 @@ index 0000000..a09b2eb
 +    ).rejects.toBeDefined();
 +  }, 30_000);
 +});
-diff --git a/packages/agent-core-v2/src/agent/loop/loopService.ts b/packages/agent-core-v2/src/agent/loop/loopService.ts
-index b5ac74f..7acfe82 100644
---- a/packages/agent-core-v2/src/agent/loop/loopService.ts
-+++ b/packages/agent-core-v2/src/agent/loop/loopService.ts
-@@ -994,6 +994,13 @@ export class AgentLoopService extends Disposable implements IAgentLoopService {
-     const queued = status.state === 'running' || status.paused || status.queue.length > 0;
-     const { id } = steerable ? this.sendNow(input) : this.submit(input);
-     const handle = this.promptHandle(id)!;
-+    if (steerable) {
-+      // A steer joins the running turn, and the loop only materialises it at the
-+      // next model call. While a tool sits on an unanswered permission prompt
-+      // that call never comes, so awaiting `launched` here parks the caller for
-+      // as long as the prompt is open. Report the admission instead.
-+      return { prompt_id: id, created_at: handle.createdAt, state: 'running', steered: true };
-+    }
-     if (!steerable && queued) {
-       return { prompt_id: id, created_at: handle.createdAt, state: 'queued', steered: false };
-     }
