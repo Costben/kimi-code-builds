@@ -1,8 +1,7 @@
 diff --git a/packages/acp-server/src/server.ts b/packages/acp-server/src/server.ts
-index a206577..54d730f 100644
 --- a/packages/acp-server/src/server.ts
 +++ b/packages/acp-server/src/server.ts
-@@ -9,6 +9,7 @@ import {
+@@ -9,6 +9,7 @@
    type ClientCapabilities,
    type CloseSessionRequest,
    type CloseSessionResponse,
@@ -10,7 +9,7 @@ index a206577..54d730f 100644
    type DeleteSessionRequest,
    type DeleteSessionResponse,
    type ForkSessionRequest,
-@@ -53,7 +54,7 @@ import { buildTerminalAuthMethod, TERMINAL_AUTH_METHOD } from './auth-methods';
+@@ -53,7 +54,7 @@
  import { acpMcpServersToConfigRecord } from './convert';
  import { log } from './log';
  import { isAcpModeId, type AcpModeId } from './modes';
@@ -19,7 +18,7 @@ index a206577..54d730f 100644
  import { negotiateVersion } from './version';
  
  const SESSION_NOT_FOUND_CODE = 40404;
-@@ -167,6 +168,7 @@ export class AcpServer {
+@@ -167,6 +168,7 @@
            : TERMINAL_AUTH_METHOD,
        ],
        ...(this.agentInfo ? { agentInfo: this.agentInfo } : {}),
@@ -27,25 +26,26 @@ index a206577..54d730f 100644
      };
    }
  
-@@ -314,6 +316,14 @@ export class AcpServer {
+@@ -312,6 +314,14 @@
+     } finally {
+       signal.removeEventListener('abort', onAbort);
      }
-   }
- 
++  }
++
 +  async steer(params: SteerRequest): Promise<SteerResponse> {
 +    const acpSession = this.sessions.get(params.sessionId);
 +    if (!acpSession) {
 +      throw RequestError.invalidParams(undefined, `Unknown sessionId: ${params.sessionId}`);
 +    }
 +    return acpSession.steer(params.prompt);
-+  }
-+
+   }
+ 
    async cancel(params: CancelNotification): Promise<void> {
-     const acpSession = this.sessions.get(params.sessionId);
-     if (!acpSession) {
-@@ -489,6 +499,24 @@ export class AcpServer {
+@@ -488,6 +498,24 @@
+ }
  
  const SET_SESSION_MODEL_METHOD = 'session/set_model';
- 
++
 +const SESSION_STEERING_METHOD = '_session/steering';
 +
 +export interface SteerRequest {
@@ -63,11 +63,10 @@ index a206577..54d730f 100644
 +  }
 +  return { sessionId, prompt: prompt as ContentBlock[] };
 +}
-+
+ 
  export interface SetSessionModelParams {
    readonly sessionId: string;
-   readonly modelId: string;
-@@ -533,6 +561,9 @@ export function createAcpAgentApp(getServer: () => AcpServer | Promise<AcpServer
+@@ -533,6 +561,9 @@
      )
      .onRequest(SET_SESSION_MODEL_METHOD, parseSetSessionModelParams, async (ctx) =>
        (await getServer()).setSessionModel(ctx.params),
@@ -78,10 +77,9 @@ index a206577..54d730f 100644
  }
  
 diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/session.ts
-index 302d716..7a1b4e2 100644
 --- a/packages/acp-server/src/session.ts
 +++ b/packages/acp-server/src/session.ts
-@@ -19,6 +19,7 @@ import {
+@@ -19,6 +19,7 @@
    type IDisposable,
    type Klient,
    type PromptLaunchResult,
@@ -89,7 +87,7 @@ index 302d716..7a1b4e2 100644
    type SessionEventPayloads,
    type SessionHandle,
    type SkillSummary,
-@@ -139,6 +140,10 @@ type EarlyDispatch =
+@@ -139,6 +140,10 @@
    | { readonly kind: 'turnEvent'; readonly turnId: number; readonly dispatch: () => void }
    | { readonly kind: 'interaction'; readonly dispatch: () => void };
  
@@ -100,11 +98,24 @@ index 302d716..7a1b4e2 100644
  interface TurnDriver {
    resolve(response: PromptResponse): void;
    reject(error: unknown): void;
-@@ -508,6 +513,25 @@ export class AcpSession {
-     }
+@@ -500,12 +505,30 @@
    }
  
-+  async steer(blocks: readonly ContentBlock[]): Promise<SteerResponse> {
+   private assertNoActiveTurn(): void {
+-    if (this.agentStartedTurnId !== undefined || (this.driver !== undefined && !this.driver.settled)) {
+-      throw RequestError.invalidRequest(
+-        { code: TURN_AGENT_BUSY_CODE },
+-        'another turn is already in progress',
+-      );
+-    }
++    const driver = this.driver;
++    if (this.agentStartedTurnId === undefined && (driver === undefined || driver.settled)) return;
++    if (driver?.awaiting !== undefined) {
++      this.finishDriver(driver, driver.awaiting.reason, driver.awaiting.error);
++      return;
++    }
++    throw RequestError.invalidRequest({ code: TURN_AGENT_BUSY_CODE }, 'another turn is already in progress');
++  }  async steer(blocks: readonly ContentBlock[]): Promise<SteerResponse> {
 +    const driver = this.driver;
 +    if (driver === undefined || driver.settled || driver.cancelRequested === true) {
 +      return { outcome: 'unconsumed' };
@@ -121,11 +132,9 @@ index 302d716..7a1b4e2 100644
 +      return { outcome: 'startedNewTurn' };
 +    }
 +    return { outcome: 'unconsumed' };
-+  }
-+
+   }
+ 
    private driveTurn(input: readonly ContentPart[]): Promise<PromptResponse> {
-     this.assertNoActiveTurn();
-     return this.driveLaunch(this.agent.prompt({ input, rejectIfBusy: true }));
 diff --git a/packages/acp-server/test/steering.test.ts b/packages/acp-server/test/steering.test.ts
 new file mode 100644
 --- /dev/null
