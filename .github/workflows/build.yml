@@ -199,6 +199,7 @@ jobs:
           jq -n --arg v "$VERSION" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             '{schemaVersion: 1, version: $v, publishedAt: $t, rollout: []}' > dist/latest.json
           cp dist/latest.json dist/canary.json
+          cp dist/latest.json dist/stable.json
           ls -l dist
 
       - name: Publish Release
@@ -230,4 +231,4 @@ jobs:
             dist/kimi-code-*.zip dist/kimi-code-*.zip.sha256 \
             dist/manifest.json
           gh release upload "$release" --repo "$GITHUB_REPOSITORY" --clobber \
-            dist/latest dist/latest.json dist/canary.json
+            dist/latest dist/latest.json dist/stable.json dist/canary.json

@@ -1,7 +1,8 @@
 diff --git a/packages/acp-server/src/server.ts b/packages/acp-server/src/server.ts
+index 7f46705..6d7a98a 100644
 --- a/packages/acp-server/src/server.ts
 +++ b/packages/acp-server/src/server.ts
-@@ -9,6 +9,7 @@
+@@ -9,6 +9,7 @@ import {
    type ClientCapabilities,
    type CloseSessionRequest,
    type CloseSessionResponse,
@@ -9,7 +10,7 @@ diff --git a/packages/acp-server/src/server.ts b/packages/acp-server/src/server.
    type DeleteSessionRequest,
    type DeleteSessionResponse,
    type ForkSessionRequest,
-@@ -53,7 +54,7 @@
+@@ -53,7 +54,7 @@ import { buildTerminalAuthMethod, TERMINAL_AUTH_METHOD } from './auth-methods';
  import { acpMcpServersToConfigRecord } from './convert';
  import { log } from './log';
  import { isAcpModeId, type AcpModeId } from './modes';
@@ -18,7 +19,7 @@ diff --git a/packages/acp-server/src/server.ts b/packages/acp-server/src/server.
  import { negotiateVersion } from './version';
  
  const SESSION_NOT_FOUND_CODE = 40404;
-@@ -167,6 +168,7 @@
+@@ -171,6 +172,7 @@ export class AcpServer {
            : TERMINAL_AUTH_METHOD,
        ],
        ...(this.agentInfo ? { agentInfo: this.agentInfo } : {}),
@@ -26,26 +27,25 @@ diff --git a/packages/acp-server/src/server.ts b/packages/acp-server/src/server.
      };
    }
  
-@@ -312,6 +314,14 @@
-     } finally {
-       signal.removeEventListener('abort', onAbort);
+@@ -318,6 +320,14 @@ export class AcpServer {
      }
-+  }
-+
+   }
+ 
 +  async steer(params: SteerRequest): Promise<SteerResponse> {
 +    const acpSession = this.sessions.get(params.sessionId);
 +    if (!acpSession) {
 +      throw RequestError.invalidParams(undefined, `Unknown sessionId: ${params.sessionId}`);
 +    }
 +    return acpSession.steer(params.prompt);
-   }
- 
++  }
++
    async cancel(params: CancelNotification): Promise<void> {
-@@ -488,6 +498,24 @@
- }
+     const acpSession = this.sessions.get(params.sessionId);
+     if (!acpSession) {
+@@ -494,6 +504,24 @@ export class AcpServer {
  
  const SET_SESSION_MODEL_METHOD = 'session/set_model';
-+
+ 
 +const SESSION_STEERING_METHOD = '_session/steering';
 +
 +export interface SteerRequest {
@@ -63,10 +63,11 @@ diff --git a/packages/acp-server/src/server.ts b/packages/acp-server/src/server.
 +  }
 +  return { sessionId, prompt: prompt as ContentBlock[] };
 +}
- 
++
  export interface SetSessionModelParams {
    readonly sessionId: string;
-@@ -533,6 +561,9 @@
+   readonly modelId: string;
+@@ -538,6 +566,9 @@ export function createAcpAgentApp(getServer: () => AcpServer | Promise<AcpServer
      )
      .onRequest(SET_SESSION_MODEL_METHOD, parseSetSessionModelParams, async (ctx) =>
        (await getServer()).setSessionModel(ctx.params),
@@ -77,9 +78,10 @@ diff --git a/packages/acp-server/src/server.ts b/packages/acp-server/src/server.
  }
  
 diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/session.ts
+index 551aaff..5c910c6 100644
 --- a/packages/acp-server/src/session.ts
 +++ b/packages/acp-server/src/session.ts
-@@ -19,6 +19,7 @@
+@@ -20,6 +20,7 @@ import {
    type IDisposable,
    type Klient,
    type PromptLaunchResult,
@@ -87,7 +89,7 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
    type SessionEventPayloads,
    type SessionHandle,
    type SkillSummary,
-@@ -29,6 +30,7 @@
+@@ -30,6 +31,7 @@ import type {
    ToolCallStartedEvent,
    ToolUpdatedEvent,
  } from '@moonshot-ai/agent-core-v2/agent/toolExecutor/toolExecutorEvents';
@@ -95,7 +97,7 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
  import type { ToolInputDisplay } from '@moonshot-ai/agent-core-v2/tool/toolInputDisplay';
  
  import type { AcpClient } from './acp-client';
-@@ -82,6 +84,9 @@
+@@ -83,6 +85,9 @@ function leadingText(blocks: readonly ContentBlock[]): string | undefined {
  const TURN_AGENT_BUSY_CODE = 'turn.agent_busy';
  const SESSION_OCCUPIED_CODE = 'session.occupied';
  const SESSION_STALE_CODE = 'session.stale';
@@ -105,7 +107,7 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
  
  const AGENT_STARTED_ORIGIN_KINDS: ReadonlySet<string> = new Set(['task', 'cron_job', 'cron_missed', 'system_trigger']);
  
-@@ -139,6 +144,10 @@
+@@ -140,6 +145,10 @@ type EarlyDispatch =
    | { readonly kind: 'turnEvent'; readonly turnId: number; readonly dispatch: () => void }
    | { readonly kind: 'interaction'; readonly dispatch: () => void };
  
@@ -116,7 +118,7 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
  interface TurnDriver {
    resolve(response: PromptResponse): void;
    reject(error: unknown): void;
-@@ -146,6 +155,14 @@
+@@ -147,6 +156,14 @@ interface TurnDriver {
    settled: boolean;
    cancelRequested?: boolean;
    early: EarlyDispatch[];
@@ -131,17 +133,17 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
  }
  
  export class AcpSession {
-@@ -242,6 +259,9 @@
-         this.dispatchTurnEvent(event.turnId, () => {
+@@ -231,6 +248,9 @@ export class AcpSession {
            this.onToolResult(event);
          });
-+      }),
+       }),
 +      events.on('turn.started', (event) => {
 +        this.onTurnStarted(event);
-       }),
++      }),
        events.on('turn.ended', (event) => {
          this.dispatchTurnEvent(event.turnId, () => {
-@@ -500,12 +520,22 @@
+           this.onTurnEnded(event);
+@@ -515,12 +535,22 @@ export class AcpSession {
    }
  
    private assertNoActiveTurn(): void {
@@ -150,13 +152,12 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
 -        { code: TURN_AGENT_BUSY_CODE },
 -        'another turn is already in progress',
 -      );
--    }
 +    const driver = this.driver;
 +    if (this.agentStartedTurnId === undefined && (driver === undefined || driver.settled)) return;
 +    if (driver?.awaiting !== undefined) {
 +      this.finishDriver(driver, driver.awaiting.reason, driver.awaiting.error);
 +      return;
-+    }
+     }
 +    throw RequestError.invalidRequest({ code: TURN_AGENT_BUSY_CODE }, 'another turn is already in progress');
 +  }  async steer(blocks: readonly ContentBlock[]): Promise<SteerResponse> {
 +    const driver = this.driver;
@@ -170,7 +171,7 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
    }
  
    private driveTurn(input: readonly ContentPart[]): Promise<PromptResponse> {
-@@ -535,9 +565,7 @@
+@@ -550,9 +580,7 @@ export class AcpSession {
                });
              });
            }
@@ -181,7 +182,7 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
          },
          (error) => {
            this.settleDriver(driver, () => {
-@@ -549,36 +577,30 @@
+@@ -564,37 +592,31 @@ export class AcpSession {
    }
  
    private dispatchTurnEvent(turnId: number, dispatch: () => void): void {
@@ -194,18 +195,16 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
 -    if (driver.turnId === undefined) {
 -      driver.early.push({ kind: 'turnEvent', turnId, dispatch });
 -      return;
--    }
--    if (driver.turnId === turnId) dispatch();
--  }
--
 +    if (driver !== undefined && !driver.settled && (driver.turnId === undefined || driver.awaiting !== undefined)) {
 +      driver.early.push({ kind: 'turnEvent', turnId, dispatch }); return;
-+    }
+     }
+-    if (driver.turnId === turnId) dispatch();
 +    dispatch();
 +  }
 +  private flushEarly(driver: TurnDriver): void {
 +    for (const early of driver.early.splice(0)) if (early.kind === 'interaction' || early.turnId === driver.turnId) early.dispatch();
-+  }
+   }
+-
    private dispatchInteraction(dispatch: () => void): void {
      const driver = this.driver;
 -    if (driver === undefined || driver.settled || driver.turnId !== undefined) {
@@ -226,19 +225,18 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
 -    }
 +    for (const early of driver.early.splice(0)) if (early.kind === 'interaction') early.dispatch();
      action();
-+  }
+   }
 +  private clearAwaiting(driver: TurnDriver): void {
 +    const awaiting = driver.awaiting; if (awaiting === undefined) return;
 +    driver.awaiting = undefined; clearTimeout(awaiting.timer);
-   }
++  }
  
    private driverFor(turnId: number): TurnDriver | undefined {
-@@ -734,32 +756,34 @@
- 
-   private onTurnEnded(event: AgentEventPayloads['turn.ended']): void {
+     const driver = this.driver;
+@@ -797,30 +819,37 @@ export class AcpSession {
      this.terminalsAwaitingCall.length = 0;
--    if (event.turnId === this.agentStartedTurnId) {
--      this.agentStartedTurnId = undefined;
+     if (event.turnId === this.agentStartedTurnId) {
+       this.agentStartedTurnId = undefined;
 -      void this.emitUsageUpdate();
 -      return;
 -    }
@@ -255,7 +253,8 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
 -        code: error?.code,
 -        error: error?.message,
 -      });
--    }
++      if (this.driverFor(event.turnId) === undefined) { void this.emitUsageUpdate(); return; }
+     }
 -    this.settleDriver(driver, () => {
 -      if ('error' in answer) {
 -        driver.reject(answer.error);
@@ -263,7 +262,6 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
 -      }
 -      driver.resolve({ stopReason: answer.stopReason });
 -    });
-+    if (event.turnId === this.agentStartedTurnId) { this.agentStartedTurnId = undefined; void this.emitUsageUpdate(); return; }
 +    const driver = this.driverFor(event.turnId); if (driver === undefined) return;
 +    const error = event.error as { readonly code: string; readonly message?: string } | undefined;
 +    if (event.reason !== 'completed' || (driver.chained ?? 0) >= MAX_CHAINED_TURNS) { this.finishDriver(driver, event.reason, error); return; }
@@ -287,14 +285,16 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
 +    const driver = this.driver; if (driver === undefined || driver.settled || driver.awaiting === undefined || driver.turnId === event.turnId) return;
 +    const origin = event.origin as { readonly kind?: string; readonly taskId?: string } | undefined; if (origin?.kind !== 'task') return;
 +    driver.chained = (driver.chained ?? 0) + 1; if (origin.taskId !== undefined) (driver.notified ??= new Set()).add(origin.taskId);
-+    this.clearAwaiting(driver); driver.turnId = event.turnId; this.flushEarly(driver);
++    this.clearAwaiting(driver); driver.turnId = event.turnId;
++    if (this.agentStartedTurnId === event.turnId) this.agentStartedTurnId = undefined;
++    this.flushEarly(driver);
 +  }
 +  private finishDriver(driver: TurnDriver, reason: TurnEndReason, error: TurnEndSnapshot['error']): void {
 +    this.settleDriver(driver, () => { const answer = answerForTurnEnd(reason, error); if ('error' in answer) driver.reject(answer.error); else driver.resolve({ stopReason: answer.stopReason }); });
      void this.emitUsageUpdate();
    }
  
-@@ -812,6 +836,7 @@
+@@ -873,6 +902,7 @@ export class AcpSession {
      }
      const driver = this.driver;
      if (driver === undefined || driver.settled) return;
@@ -302,3 +302,72 @@ diff --git a/packages/acp-server/src/session.ts b/packages/acp-server/src/sessio
      driver.cancelRequested = true;
      const turnId = driver.turnId;
      if (turnId === undefined) {
+diff --git a/packages/acp-server/test/e2e-turn.test.ts b/packages/acp-server/test/e2e-turn.test.ts
+index a53b45e..547f7a7 100644
+--- a/packages/acp-server/test/e2e-turn.test.ts
++++ b/packages/acp-server/test/e2e-turn.test.ts
+@@ -951,6 +951,64 @@ describe('acp-server real prompt turn (scripted LLM)', () => {
+       }
+     }, 30_000);
+   });
++
++  it('settles session/prompt after a background task notification turn completes', async () => {
++    const c = await boot({}, false, { defaultPermissionMode: 'yolo' });
++    model!.script(
++      call(
++        'Bash',
++        { command: 'sleep 2; echo BG_DONE', run_in_background: true, description: 'bg sleep' },
++        { id: 'call_bg' },
++      ),
++    );
++    model!.script(say('waiting'));
++    model!.script(say('picked it up'));
++
++    const created = (await c.send('session/new', { cwd: homeDir, mcpServers: [] })) as {
++      sessionId: string;
++    };
++    await c.waitForSessionUpdate('available_commands_update', 10_000);
++
++    let resolved = false;
++    const promptPromise = c
++      .send('session/prompt', {
++        sessionId: created.sessionId,
++        prompt: [{ type: 'text', text: 'run a background command' }],
++      })
++      .then((result) => {
++        resolved = true;
++        return result as { stopReason: string };
++      });
++
++    const deadline = Date.now() + 25_000;
++    const textChunks = (): string =>
++      c
++        .sessionUpdates()
++        .map((m) => (m.params as { update?: { sessionUpdate?: string; content?: { text?: string } } }).update)
++        .filter((u) => u?.sessionUpdate === 'agent_message_chunk')
++        .map((u) => u?.content?.text ?? '')
++        .join('');
++
++    while (!textChunks().includes('waiting')) {
++      if (Date.now() > deadline) throw new Error('timed out waiting for initial response');
++      await new Promise((resolve) => setTimeout(resolve, 25));
++    }
++    expect(resolved).toBe(false);
++
++    while (!textChunks().includes('picked it up')) {
++      if (Date.now() > deadline) throw new Error('timed out waiting for task continuation response');
++      await new Promise((resolve) => setTimeout(resolve, 25));
++    }
++
++    const result = await Promise.race([
++      promptPromise,
++      new Promise<never>((_, reject) =>
++        setTimeout(() => reject(new Error('session/prompt did not settle after task turn ended')), 5_000),
++      ),
++    ]);
++    expect(result.stopReason).toBe('end_turn');
++    expect(textChunks()).toContain('picked it up');
++  }, 30_000);
+ });
+ 
+ describe('mapPromptLaunchError', () => {

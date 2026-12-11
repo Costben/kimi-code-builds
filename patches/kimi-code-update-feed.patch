@@ -17,10 +17,10 @@ index e3df0b5..e8873ee 100644
  
  export async function fetchNativeReleaseManifest(
 diff --git a/apps/kimi-code/src/constant/app.ts b/apps/kimi-code/src/constant/app.ts
-index 526cefd..b315174 100644
+index 00ea890..c13b807 100644
 --- a/apps/kimi-code/src/constant/app.ts
 +++ b/apps/kimi-code/src/constant/app.ts
-@@ -59,17 +59,26 @@ export const FEEDBACK_TELEMETRY_EVENT = 'feedback_submitted';
+@@ -60,20 +60,31 @@ export const FEEDBACK_TELEMETRY_EVENT = 'feedback_submitted';
  export function kimiCodeCdnBase(): string {
    return currentKimiProfile().cdnBase;
  }
@@ -42,6 +42,12 @@ index 526cefd..b315174 100644
  export function kimiCodeCdnCanaryChannelUrl(): string {
 -  return `${kimiCodeCdnBase()}/channels/canary.json`;
 +  return `${KIMI_CODE_BUILDS_RELEASES}/latest/download/canary.json`;
+ }
++// Stable channel uses the same manifest shape; keep a distinct URL from
++// `latest.json` and `canary.json` (each Release publishes `stable.json` too).
+ export function kimiCodeCdnStableChannelUrl(): string {
+-  return `${kimiCodeCdnBase()}/channels/stable.json`;
++  return `${KIMI_CODE_BUILDS_RELEASES}/latest/download/stable.json`;
  }
 +// Per-release native artifacts: `<base>/v<version>/manifest.json` +
 +// `<base>/v<version>/kimi-code-<target>[.exe|.zst]`.
